@@ -46,14 +46,24 @@ struct ContentView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .autocorrectionDisabled()
                                 .frame(width: 110)
-                            CardTextField(placeholder: "e.g. Ah Kd", text: $playerInputs[index], maxCards: 2)
+                            CardTextField(
+                                placeholder: "e.g. Ah Kd",
+                                text: $playerInputs[index],
+                                maxCards: 2,
+                                usedCards: usedCards(excludingPlayer: index)
+                            )
                         }
                     }
 
                     HStack {
                         Text("Table")
                             .frame(width: 110, alignment: .leading)
-                        CardTextField(placeholder: "e.g. 2c 7d Ts Jh Qc", text: $tableInput, maxCards: 5)
+                        CardTextField(
+                            placeholder: "e.g. 2c 7d Ts Jh Qc",
+                            text: $tableInput,
+                            maxCards: 5,
+                            usedCards: usedCards(excludingTable: true)
+                        )
                     }
                 }
 
@@ -145,6 +155,17 @@ struct ContentView: View {
     private func displayName(for index: Int) -> String {
         let trimmed = playerNames[index].trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Player \(index + 1)" : trimmed
+    }
+
+    private func usedCards(excludingPlayer excludedIndex: Int? = nil, excludingTable: Bool = false) -> Set<String> {
+        var cards = Set<String>()
+        for index in 0..<playerCount where index != excludedIndex {
+            cards.formUnion(CardInputHelper.completedCards(in: playerInputs[index]))
+        }
+        if !excludingTable {
+            cards.formUnion(CardInputHelper.completedCards(in: tableInput))
+        }
+        return cards
     }
 
     private func formatPlayerCards(_ cards: PlayerCards) -> String {
@@ -272,8 +293,14 @@ enum CardInputHelper {
         return .value
     }
 
+    static func completedCards(in text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace)
+            .filter { $0.count == 2 }
+            .map(String.init)
+    }
+
     static func completedCount(for text: String) -> Int {
-        text.split(whereSeparator: \.isWhitespace).filter { $0.count == 2 }.count
+        completedCards(in: text).count
     }
 
     static func appendValue(_ value: Character, to text: String, maxCards: Int) -> String {
@@ -288,8 +315,16 @@ enum CardInputHelper {
         return updated
     }
 
-    static func appendSuit(_ suit: Character, to text: String, maxCards: Int) -> String {
-        guard case .suit = mode(for: text, maxCards: maxCards) else {
+    static func appendSuit(
+        _ suit: Character,
+        to text: String,
+        maxCards: Int,
+        usedCards: Set<String> = []
+    ) -> String {
+        guard case .suit(let value) = mode(for: text, maxCards: maxCards) else {
+            return text
+        }
+        guard !usedCards.contains("\(value)\(suit)") else {
             return text
         }
         var updated = text
@@ -317,6 +352,7 @@ struct CardTextField: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
     let maxCards: Int
+    let usedCards: Set<String>
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -390,10 +426,15 @@ struct CardTextField: UIViewRepresentable {
             hostingController?.rootView = makeKeyboardView(for: text, textField: textField)
         }
 
+        private func effectiveUsedCards(for currentText: String) -> Set<String> {
+            parent.usedCards.union(CardInputHelper.completedCards(in: currentText))
+        }
+
         private func makeKeyboardView(for currentText: String, textField: UITextField) -> CardKeyboardView {
             CardKeyboardView(
                 text: currentText,
                 maxCards: parent.maxCards,
+                usedCards: effectiveUsedCards(for: currentText),
                 onSelectValue: { [weak self, weak textField] value in
                     guard let self, let textField else { return }
                     let current = textField.text ?? ""
@@ -403,7 +444,12 @@ struct CardTextField: UIViewRepresentable {
                 onSelectSuit: { [weak self, weak textField] suit in
                     guard let self, let textField else { return }
                     let current = textField.text ?? ""
-                    let updated = CardInputHelper.appendSuit(suit, to: current, maxCards: self.parent.maxCards)
+                    let updated = CardInputHelper.appendSuit(
+                        suit,
+                        to: current,
+                        maxCards: self.parent.maxCards,
+                        usedCards: self.effectiveUsedCards(for: current)
+                    )
                     self.applyUpdate(updated, to: textField)
                 },
                 onBackspace: { [weak self, weak textField] in
@@ -457,6 +503,7 @@ struct CardTextField: UIViewRepresentable {
 private struct CardKeyboardView: View {
     let text: String
     let maxCards: Int
+    let usedCards: Set<String>
     let onSelectValue: (Character) -> Void
     let onSelectSuit: (Character) -> Void
     let onBackspace: () -> Void
@@ -500,8 +547,8 @@ private struct CardKeyboardView: View {
             switch mode {
             case .value:
                 valuePad
-            case .suit:
-                suitPad
+            case .suit(let value):
+                suitPad(for: value)
             case .complete:
                 completePad
             }
@@ -532,15 +579,15 @@ private struct CardKeyboardView: View {
         }
     }
 
-    private var suitPad: some View {
+    private func suitPad(for value: Character) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                suitButton(CardInputHelper.suits[0])
-                suitButton(CardInputHelper.suits[1])
+                suitButton(CardInputHelper.suits[0], for: value)
+                suitButton(CardInputHelper.suits[1], for: value)
             }
             HStack(spacing: 8) {
-                suitButton(CardInputHelper.suits[2])
-                suitButton(CardInputHelper.suits[3])
+                suitButton(CardInputHelper.suits[2], for: value)
+                suitButton(CardInputHelper.suits[3], for: value)
             }
             backspaceButton
                 .frame(height: 44)
@@ -559,18 +606,27 @@ private struct CardKeyboardView: View {
         }
     }
 
-    private func suitButton(_ suit: (code: Character, symbol: String, isRed: Bool)) -> some View {
-        keyButton {
+    private func suitButton(_ suit: (code: Character, symbol: String, isRed: Bool), for value: Character) -> some View {
+        let isUsed = usedCards.contains("\(value)\(suit.code)")
+        return Button {
+            onSelectSuit(suit.code)
+        } label: {
             HStack(spacing: 6) {
                 Text(suit.symbol)
                     .font(.title)
                 Text(String(suit.code))
                     .font(.title3.weight(.medium))
             }
-            .foregroundStyle(suit.isRed ? Color.red : Color.primary)
-        } action: {
-            onSelectSuit(suit.code)
+            .foregroundStyle(isUsed ? Color.secondary.opacity(0.45) : (suit.isRed ? Color.red : Color.primary))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                Color(uiColor: isUsed ? .secondarySystemBackground : .systemBackground),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .shadow(color: isUsed ? .clear : .black.opacity(0.18), radius: 0, x: 0, y: 1)
         }
+        .buttonStyle(.plain)
+        .disabled(isUsed)
     }
 
     private var backspaceButton: some View {
@@ -602,6 +658,7 @@ struct CardTextField: View {
     let placeholder: String
     @Binding var text: String
     let maxCards: Int
+    let usedCards: Set<String>
 
     var body: some View {
         HStack(spacing: 4) {
